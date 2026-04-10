@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=me.linuxiphone
+Exec=/usr/local/bin/linuxiphone-daemon
+SystemdService=linuxiphone-daemon.service

@@ -1,0 +1,13 @@
+[Unit]
+Description=LinuxIPhone - iPhone Integration Daemon
+After=dbus.service bluetooth.target
+Wants=bluetooth.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/linuxiphone-daemon
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
