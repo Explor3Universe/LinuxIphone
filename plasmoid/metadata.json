@@ -13,7 +13,7 @@
         "Id": "me.linuxiphone.plasmoid",
         "License": "GPL-3.0-or-later",
         "Name": "LinuxIPhone",
-        "Version": "0.1.0"
+        "Version": "0.2.0"
     },
     "X-Plasma-API-Minimum-Version": "6.0",
     "X-Plasma-MainScript": "ui/main.qml",

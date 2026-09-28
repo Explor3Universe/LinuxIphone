@@ -6,6 +6,7 @@
 #include <QLowEnergyCharacteristic>
 #include <QByteArray>
 #include <QMap>
+#include <QQueue>
 #include <QString>
 #include "models/notification.h"
 
@@ -36,6 +37,7 @@ public:
 signals:
     void notificationReceived(const Notification &notification);
     void notificationRemoved(uint32_t uid);
+    void sessionEnded();
     void ancsReady();
     void ancsError(const QString &error);
     void statusChanged();
@@ -52,6 +54,8 @@ private:
     void parseNotificationSource(const QByteArray &data);
     void parseDataSource(const QByteArray &data);
     void processFragmentedResponse();
+    void requestNextNotification();
+    void finishNotificationRequest(bool success);
     void resetDiscoveryState();
     void setStatus(const QString &code, const QString &text,
                    const QString &guidance = {}, bool emitError = false);
@@ -65,9 +69,15 @@ private:
     QLowEnergyCharacteristic m_dataSource;
 
     QMap<uint32_t, Notification> m_pendingNotifications;
+    QQueue<uint32_t> m_requestQueue;
+    uint32_t m_activeUid = 0;
+    bool m_requestActive = false;
+    bool m_dataSourceSubscribed = false;
+    bool m_notificationSourceSubscribed = false;
     QByteArray m_dataBuffer;
     QTimer *m_fragmentTimer = nullptr;
     QTimer *m_retryTimer = nullptr;
+    QTimer *m_setupTimer = nullptr;
     bool m_sawAncsService = false;
     bool m_sawAnyService = false;
     int m_retryAttempt = 0;
@@ -76,6 +86,8 @@ private:
     QString m_guidance;
 
     static constexpr int MAX_DISCOVERY_RETRIES = 3;
+    static constexpr int MAX_PENDING_NOTIFICATIONS = 100;
+    static constexpr int MAX_RESPONSE_BYTES = 16384;
 };
 
 } // namespace LinuxIPhone

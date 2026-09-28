@@ -53,6 +53,12 @@ class LinuxIPhoneDBusAdaptor : public QDBusAbstractAdaptor {
     Q_PROPERTY(QString AncsStatusText READ ancsStatusText NOTIFY propertiesChanged)
     Q_PROPERTY(QString AncsGuidance READ ancsGuidance NOTIFY propertiesChanged)
     Q_PROPERTY(QString LastError READ lastError NOTIFY propertiesChanged)
+    Q_PROPERTY(bool UsbConnected READ usbConnected NOTIFY propertiesChanged)
+    Q_PROPERTY(bool UsbTrusted READ usbTrusted NOTIFY propertiesChanged)
+    Q_PROPERTY(QString UsbStatus READ usbStatus NOTIFY propertiesChanged)
+    Q_PROPERTY(bool BackupInProgress READ backupInProgress NOTIFY propertiesChanged)
+    Q_PROPERTY(QString BackupStatus READ backupStatus NOTIFY propertiesChanged)
+    Q_PROPERTY(QString BackupPath READ backupPath NOTIFY propertiesChanged)
 
     // Media
     Q_PROPERTY(bool MediaAvailable READ mediaAvailable NOTIFY propertiesChanged)
@@ -136,6 +142,12 @@ public:
     QString ancsStatusText() const { return m_service->ancsStatusText(); }
     QString ancsGuidance() const { return m_service->ancsGuidance(); }
     QString lastError() const { return m_service->lastError(); }
+    bool usbConnected() const { return m_service->usbConnected(); }
+    bool usbTrusted() const { return m_service->usbTrusted(); }
+    QString usbStatus() const { return m_service->usbStatus(); }
+    bool backupInProgress() const { return m_service->backupInProgress(); }
+    QString backupStatus() const { return m_service->backupStatus(); }
+    QString backupPath() const { return m_service->backupPath(); }
 
     bool mediaAvailable() const { return m_service->deviceState().mediaAvailable; }
     QString mediaPlayerName() const { return m_service->deviceState().mediaPlayerName; }
@@ -178,6 +190,7 @@ public slots:
     Q_NOREPLY void StartScreenMirroring() { m_service->startScreenMirroring(); }
     Q_NOREPLY void ConnectPhoneAudio() { m_service->connectPhoneAudio(); }
     Q_NOREPLY void StartTethering() { m_service->startTethering(); }
+    QString StartBackup() { return m_service->startBackup(); }
 
     Q_NOREPLY void SetNotificationsEnabled(bool enabled) { m_service->setNotificationsEnabled(enabled); }
     Q_NOREPLY void SetAutoReconnect(bool enabled) { m_service->setAutoReconnect(enabled); }

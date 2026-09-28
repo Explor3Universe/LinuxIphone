@@ -1,4 +1,4 @@
 [D-BUS Service]
 Name=me.linuxiphone
-Exec=/usr/local/bin/linuxiphone-daemon
+Exec=@CMAKE_INSTALL_FULL_BINDIR@/linuxiphone-daemon
 SystemdService=linuxiphone-daemon.service

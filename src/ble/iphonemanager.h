@@ -26,8 +26,10 @@ public:
     ~IPhoneManager();
 
     void startMonitoring();
-    void connectToAddress(const QString &address);
+    void scanAllPairedDevices();
+    bool connectToAddress(const QString &address);
     void disconnectDevice();
+    void disconnectBluetooth();
     void setAutoReconnect(bool enabled) { m_autoReconnect = enabled; }
     bool reconnectNow();
     bool playPauseMedia();
@@ -88,13 +90,16 @@ private:
     QString playerPath() const;
     QString macToPath(const QString &mac);
     void tryBleConnection();
+    void scheduleBleRetry();
     void resetGattBattery();
+    void stopBleSession(const QString &reason);
     void applyBatteryValue(uint8_t level, bool exact);
 
     AncsManager *m_ancsManager;
     QLowEnergyController *m_bleController = nullptr;
     QLowEnergyService *m_batteryService = nullptr;
     QBluetoothDeviceDiscoveryAgent *m_bleScanner = nullptr;
+    QBluetoothDeviceInfo m_bleCandidate;
     QTimer m_gattTimeoutTimer;
     QTimer m_bleReconnectTimer;
     QTimer m_continuityStaleTimer;
@@ -107,6 +112,7 @@ private:
     QString m_playerPath;
     QString m_watchedPlayerPath;
     QString m_targetAddress;
+    QString m_discoveryAdapterPath;
     QTimer m_pollTimer;
     QTimer m_discoveryStopTimer;
     bool m_wasConnected = false;
@@ -114,7 +120,7 @@ private:
     bool m_hasExactBatteryLevel = false;
     QElapsedTimer m_lastConnectAttempt;
     QElapsedTimer m_lastDiscoveryAttempt;
-    qint64 m_lastSeenMs = 0;
+    QElapsedTimer m_lastSeenTimer;
 
     static constexpr uint16_t APPLE_COMPANY_ID = 0x004C;
     static const QBluetoothUuid BATTERY_SERVICE_UUID;

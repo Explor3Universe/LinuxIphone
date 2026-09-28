@@ -77,6 +77,12 @@ QtObject {
     property bool autoReconnect: true
     property bool desktopNotifications: true
     property string lastError: ""
+    property bool usbConnected: false
+    property bool usbTrusted: false
+    property string usbStatus: ""
+    property bool backupInProgress: false
+    property string backupStatus: ""
+    property string backupPath: ""
 
     property int _seq: 0
 
@@ -84,7 +90,7 @@ QtObject {
         engine: "executable"
         onNewData: (cmd, data) => {
             disconnectSource(cmd)
-            _parse(data.stdout)
+            root._parse(data.stdout)
         }
     }
 
@@ -92,7 +98,7 @@ QtObject {
         engine: "executable"
         onNewData: (cmd, data) => {
             disconnectSource(cmd)
-            _poll()
+            root._poll()
         }
     }
 
@@ -101,7 +107,7 @@ QtObject {
         running: true
         repeat: true
         triggeredOnStart: true
-        onTriggered: _poll()
+        onTriggered: root._poll()
     }
 
     function _poll() {
@@ -125,13 +131,17 @@ QtObject {
     function reconnectDevice()               { _call("ReconnectDevice") }
     function startScan()                     { _call("StartScan") }
     function disconnect()                    { _call("Disconnect") }
-    function connectToAddress(addr)          { _call("ConnectToAddress", "'" + addr + "'") }
+    function connectToAddress(addr) {
+        if (/^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/.test(addr))
+            _call("ConnectToAddress", "'" + addr + "'")
+    }
     function togglePlayback()                { _call("TogglePlayback") }
     function nextTrack()                     { _call("NextTrack") }
     function previousTrack()                 { _call("PreviousTrack") }
     function startScreenMirroring()          { _call("StartScreenMirroring") }
     function connectPhoneAudio()             { _call("ConnectPhoneAudio") }
     function startTethering()                { _call("StartTethering") }
+    function startBackup()                   { _call("StartBackup") }
     function setNotificationsEnabled(b)      { _call("SetNotificationsEnabled", b) }
     function setAutoReconnect(b)             { _call("SetAutoReconnect", b) }
     function setDesktopNotifications(b)      { _call("SetDesktopNotifications", b) }
@@ -161,16 +171,44 @@ QtObject {
         }
         available = true
 
-        let re = /('([^']+)':\s*<([^>]*)>)/g
+        // gdbus prints GVariant, not JSON. Read the closing '>' outside a
+        // quoted string so titles such as "a > b" do not corrupt the state.
+        let re = /'([A-Za-z][A-Za-z0-9]*)':\s*</g
         let m
         let props = {}
         while ((m = re.exec(stdout)) !== null) {
-            let key = m[2]
-            let raw = m[3]
+            let key = m[1]
+            let i = re.lastIndex
+            let quote = ""
+            let escaped = false
+            let nesting = 0
+            while (i < stdout.length) {
+                const c = stdout[i]
+                if (escaped) { escaped = false; i++; continue }
+                if (quote && c === "\\") { escaped = true; i++; continue }
+                if (quote) { if (c === quote) quote = ""; i++; continue }
+                if (c === "'" || c === '"') { quote = c; i++; continue }
+                if (c === "<") nesting++
+                if (c === ">") {
+                    if (nesting === 0) break
+                    nesting--
+                }
+                i++
+            }
+            if (i === stdout.length) { available = false; return }
+            let raw = stdout.slice(re.lastIndex, i).trim()
+            re.lastIndex = i + 1
             let val
             if (raw === "true") val = true
             else if (raw === "false") val = false
-            else if (raw.startsWith("'")) val = raw.slice(1, -1)
+            else if (raw.startsWith("'") && raw.endsWith("'")) {
+                val = raw.slice(1, -1).replace(/\\(['\\nrt])/g, (match, c) => {
+                    if (c === "n") return "\n"
+                    if (c === "r") return "\r"
+                    if (c === "t") return "\t"
+                    return c
+                })
+            }
             else if (raw.startsWith("byte ")) val = parseInt(raw.replace("byte ", "").replace("0x", ""), raw.indexOf("0x") >= 0 ? 16 : 10)
             else if (raw.startsWith("int32 ")) val = parseInt(raw.replace("int32 ", ""))
             else if (raw.startsWith("uint32 ")) val = parseInt(raw.replace("uint32 ", ""))
@@ -240,5 +278,11 @@ QtObject {
         autoReconnect           = v("AutoReconnect", true)
         desktopNotifications    = v("DesktopNotifications", true)
         lastError               = v("LastError", "")
+        usbConnected            = v("UsbConnected", false)
+        usbTrusted              = v("UsbTrusted", false)
+        usbStatus               = v("UsbStatus", "")
+        backupInProgress        = v("BackupInProgress", false)
+        backupStatus            = v("BackupStatus", "")
+        backupPath              = v("BackupPath", "")
     }
 }

@@ -67,8 +67,8 @@ Item {
 
         Item {
             Layout.alignment: Qt.AlignHCenter
-            width: root.ringSize + 26
-            height: root.ringSize + 26
+            Layout.preferredWidth: root.ringSize + 26
+            Layout.preferredHeight: root.ringSize + 26
 
             Rectangle {
                 anchors.centerIn: parent

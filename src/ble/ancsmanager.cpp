@@ -1,4 +1,5 @@
 #include "ble/ancsmanager.h"
+#include "ble/ancsprotocol.h"
 #include <QDebug>
 #include <QLowEnergyDescriptor>
 #include <QtEndian>
@@ -23,8 +24,18 @@ AncsManager::AncsManager(QObject *parent)
     m_fragmentTimer->setSingleShot(true);
     m_fragmentTimer->setInterval(5000);
     connect(m_fragmentTimer, &QTimer::timeout, this, [this]() {
-        qWarning() << "[ANCS] Fragment assembly timed out, discarding buffer";
-        m_dataBuffer.clear();
+        qWarning() << "[ANCS] Attribute response timed out";
+        finishNotificationRequest(false);
+    });
+
+    m_setupTimer = new QTimer(this);
+    m_setupTimer->setSingleShot(true);
+    m_setupTimer->setInterval(10000);
+    connect(m_setupTimer, &QTimer::timeout, this, [this] {
+        setStatus(QStringLiteral("subscription_failed"),
+                  QStringLiteral("iPhone не подтвердил подписку ANCS"),
+                  QStringLiteral("Проверьте разрешение уведомлений у Bluetooth-пары"), true);
+        scheduleRediscovery();
     });
 
     m_retryTimer = new QTimer(this);
@@ -41,6 +52,7 @@ AncsManager::AncsManager(QObject *parent)
 }
 
 void AncsManager::setController(QLowEnergyController *controller) {
+    if (m_controller && m_controller != controller) emit sessionEnded();
     // Disconnect signals from old controller to prevent stale callbacks
     if (m_controller) {
         disconnect(m_controller, nullptr, this, nullptr);
@@ -48,14 +60,20 @@ void AncsManager::setController(QLowEnergyController *controller) {
 
     // Clean up stale state from previous connection
     m_retryTimer->stop();
+    m_setupTimer->stop();
     m_retryAttempt = 0;
     m_dataBuffer.clear();
     m_pendingNotifications.clear();
+    m_requestQueue.clear();
+    m_requestActive = false;
+    m_dataSourceSubscribed = false;
+    m_notificationSourceSubscribed = false;
     m_fragmentTimer->stop();
     m_notificationSource = {};
     m_controlPoint = {};
     m_dataSource = {};
     if (m_ancsService) {
+        m_ancsService->disconnect(this);
         m_ancsService->deleteLater();
         m_ancsService = nullptr;
     }
@@ -82,6 +100,20 @@ void AncsManager::discoverAncs() {
         markBleUnavailable();
         return;
     }
+    if (m_statusCode == QStringLiteral("ready")) emit sessionEnded();
+    m_setupTimer->stop();
+    m_fragmentTimer->stop();
+    m_requestQueue.clear();
+    m_pendingNotifications.clear();
+    m_dataBuffer.clear();
+    m_requestActive = false;
+    if (m_ancsService) {
+        m_ancsService->disconnect(this);
+        m_ancsService->deleteLater();
+        m_ancsService = nullptr;
+    }
+    m_dataSourceSubscribed = false;
+    m_notificationSourceSubscribed = false;
     resetDiscoveryState();
     setStatus(QStringLiteral("discovering"),
               QStringLiteral("Поиск сервиса уведомлений iPhone"));
@@ -89,7 +121,16 @@ void AncsManager::discoverAncs() {
 }
 
 void AncsManager::markBleUnavailable(const QString &detail) {
+    if (m_statusCode == QStringLiteral("ready")) emit sessionEnded();
     m_retryTimer->stop();
+    m_setupTimer->stop();
+    m_fragmentTimer->stop();
+    m_requestQueue.clear();
+    m_pendingNotifications.clear();
+    m_dataBuffer.clear();
+    m_requestActive = false;
+    m_dataSourceSubscribed = false;
+    m_notificationSourceSubscribed = false;
     const QString text = detail.isEmpty()
         ? QStringLiteral("BLE-сессия для уведомлений недоступна")
         : detail;
@@ -97,8 +138,10 @@ void AncsManager::markBleUnavailable(const QString &detail) {
 }
 
 void AncsManager::onServiceDiscovered(const QBluetoothUuid &uuid) {
+    if (!m_controller) return;
     m_sawAnyService = true;
     if (uuid != ANCS_SERVICE_UUID) return;
+    if (m_ancsService) return;
 
     m_sawAncsService = true;
     m_retryTimer->stop();
@@ -124,8 +167,35 @@ void AncsManager::onServiceDiscovered(const QBluetoothUuid &uuid) {
         else if (ch.uuid() == DATA_SOURCE_UUID)
             onDataSourceChanged(ch, value);
     });
+    connect(m_ancsService, &QLowEnergyService::descriptorWritten, this,
+            [this](const QLowEnergyDescriptor &descriptor, const QByteArray &value) {
+        if (value != QLowEnergyCharacteristic::CCCDEnableNotification) return;
+        if (descriptor == m_dataSource.descriptor(
+                QBluetoothUuid::DescriptorType::ClientCharacteristicConfiguration)) {
+            m_dataSourceSubscribed = true;
+            subscribeToCharacteristic(m_notificationSource);
+        } else if (descriptor == m_notificationSource.descriptor(
+                       QBluetoothUuid::DescriptorType::ClientCharacteristicConfiguration)) {
+            m_notificationSourceSubscribed = true;
+        }
+        if (m_dataSourceSubscribed && m_notificationSourceSubscribed) {
+            m_setupTimer->stop();
+            m_retryTimer->stop();
+            m_retryAttempt = 0;
+            setStatus(QStringLiteral("ready"), QStringLiteral("Уведомления iPhone доступны"));
+            emit ancsReady();
+        }
+    });
+    connect(m_ancsService, &QLowEnergyService::errorOccurred, this,
+            [this](QLowEnergyService::ServiceError error) {
+        qWarning() << "[ANCS] GATT service error:" << error;
+        setStatus(QStringLiteral("gatt_error"),
+                  QStringLiteral("Ошибка доступа к сервису уведомлений"),
+                  QStringLiteral("Проверьте Bluetooth-пару и разрешение уведомлений на iPhone"), true);
+    });
 
     m_ancsService->discoverDetails();
+    m_setupTimer->start();
 }
 
 void AncsManager::onDiscoveryFinished() {
@@ -151,7 +221,7 @@ void AncsManager::onDiscoveryFinished() {
 }
 
 void AncsManager::onServiceStateChanged(QLowEnergyService::ServiceState state) {
-    if (state != QLowEnergyService::RemoteServiceDiscovered) return;
+    if (state != QLowEnergyService::RemoteServiceDiscovered || !m_ancsService) return;
 
     qInfo() << "[ANCS] Service details discovered";
 
@@ -170,23 +240,19 @@ void AncsManager::onServiceStateChanged(QLowEnergyService::ServiceState state) {
         return;
     }
 
-    // Subscribe to Data Source first (Apple requirement)
+    // Data Source must be subscribed before Notification Source: notifications
+    // may arrive immediately after subscribing to Notification Source.
     subscribeToCharacteristic(m_dataSource);
-    // Then Notification Source
-    subscribeToCharacteristic(m_notificationSource);
-
-    qInfo() << "[ANCS] Subscribed to notifications";
-    m_retryTimer->stop();
-    m_retryAttempt = 0;
-    setStatus(QStringLiteral("ready"),
-              QStringLiteral("Уведомления iPhone доступны"));
-    emit ancsReady();
+    setStatus(QStringLiteral("discovering"), QStringLiteral("Ожидание подписки на ANCS"));
 }
 
 void AncsManager::subscribeToCharacteristic(const QLowEnergyCharacteristic &ch) {
     auto cccd = ch.descriptor(QBluetoothUuid::DescriptorType::ClientCharacteristicConfiguration);
     if (cccd.isValid()) {
         m_ancsService->writeDescriptor(cccd, QLowEnergyCharacteristic::CCCDEnableNotification);
+    } else {
+        setStatus(QStringLiteral("characteristics_missing"),
+                  QStringLiteral("Не найдена настройка подписки ANCS"), {}, true);
     }
 }
 
@@ -199,7 +265,7 @@ void AncsManager::onDataSourceChanged(const QLowEnergyCharacteristic &, const QB
 }
 
 void AncsManager::parseNotificationSource(const QByteArray &data) {
-    if (data.size() < 8) return;
+    if (data.size() < 8 || !m_dataSourceSubscribed || !m_notificationSourceSubscribed) return;
 
     auto eventId    = static_cast<NotificationEvent>(static_cast<uint8_t>(data[0]));
     auto flags      = static_cast<uint8_t>(data[1]);
@@ -209,9 +275,12 @@ void AncsManager::parseNotificationSource(const QByteArray &data) {
 
     if (eventId == NotificationEvent::Removed) {
         m_pendingNotifications.remove(uid);
+        m_requestQueue.removeAll(uid);
         emit notificationRemoved(uid);
         return;
     }
+
+    if (eventId != NotificationEvent::Added && eventId != NotificationEvent::Modified) return;
 
     Notification notif;
     notif.uid = uid;
@@ -224,114 +293,69 @@ void AncsManager::parseNotificationSource(const QByteArray &data) {
     notif.flags.positiveAction = flags & 0x08;
     notif.flags.negativeAction = flags & 0x10;
 
-    if (notif.flags.preExisting) {
-        return; // Don't fetch attributes for old notifications
+    // Pre-existing notifications belong to this ANCS session too. The UI can
+    // decide whether to show a desktop pop-up for them.
+    if (!m_pendingNotifications.contains(uid) && m_pendingNotifications.size() >= MAX_PENDING_NOTIFICATIONS) {
+        qWarning() << "[ANCS] Too many pending notifications, dropping" << uid;
+        return;
     }
-
     m_pendingNotifications[uid] = notif;
-    requestNotificationAttributes(uid);
+    if (m_requestActive && m_activeUid == uid) return;
+    if (!m_requestQueue.contains(uid)) m_requestQueue.enqueue(uid);
+    requestNextNotification();
 }
 
 void AncsManager::requestNotificationAttributes(uint32_t uid) {
-    if (!m_controlPoint.isValid() || !m_ancsService) return;
+    if (!m_controlPoint.isValid() || !m_ancsService) {
+        finishNotificationRequest(false);
+        return;
+    }
 
-    QByteArray cmd;
-    cmd.append(static_cast<char>(0x00)); // GetNotificationAttributes
-
-    // UID (little-endian)
-    uint32_t uidLE = qToLittleEndian(uid);
-    cmd.append(reinterpret_cast<const char*>(&uidLE), 4);
-
-    // Request attributes with max lengths
-    // AppIdentifier (no max length)
-    cmd.append(static_cast<char>(0x00));
-
-    // Title (max 255)
-    cmd.append(static_cast<char>(0x01));
-    cmd.append(static_cast<char>(0xFF));
-    cmd.append(static_cast<char>(0x00));
-
-    // Subtitle (max 255)
-    cmd.append(static_cast<char>(0x02));
-    cmd.append(static_cast<char>(0xFF));
-    cmd.append(static_cast<char>(0x00));
-
-    // Message (max 255)
-    cmd.append(static_cast<char>(0x03));
-    cmd.append(static_cast<char>(0xFF));
-    cmd.append(static_cast<char>(0x00));
-
-    // Date
-    cmd.append(static_cast<char>(0x05));
-
-    // PositiveActionLabel (max 64)
-    cmd.append(static_cast<char>(0x06));
-    cmd.append(static_cast<char>(0x40));
-    cmd.append(static_cast<char>(0x00));
-
-    // NegativeActionLabel (max 64)
-    cmd.append(static_cast<char>(0x07));
-    cmd.append(static_cast<char>(0x40));
-    cmd.append(static_cast<char>(0x00));
-
-    m_ancsService->writeCharacteristic(m_controlPoint, cmd);
+    m_ancsService->writeCharacteristic(m_controlPoint, AncsProtocol::attributesCommand(uid));
+    m_fragmentTimer->start();
 }
 
 void AncsManager::parseDataSource(const QByteArray &data) {
+    if (!m_requestActive || data.isEmpty()) return;
+    if (m_dataBuffer.size() + data.size() > MAX_RESPONSE_BYTES) {
+        qWarning() << "[ANCS] Oversized attribute response";
+        finishNotificationRequest(false);
+        return;
+    }
     m_fragmentTimer->start();
     m_dataBuffer.append(data);
     processFragmentedResponse();
 }
 
 void AncsManager::processFragmentedResponse() {
-    if (m_dataBuffer.size() < 5) return;
-
-    int pos = 0;
-    uint8_t cmdId = static_cast<uint8_t>(m_dataBuffer[pos++]);
-    if (cmdId != 0x00) { // GetNotificationAttributes response
-        m_dataBuffer.clear();
+    Notification notif = m_pendingNotifications.value(m_activeUid);
+    bool complete = false;
+    if (!m_pendingNotifications.contains(m_activeUid)
+        || !AncsProtocol::decodeAttributes(m_dataBuffer, m_activeUid, notif, complete)) {
+        finishNotificationRequest(false);
         return;
     }
+    if (!complete) return;
+    emit notificationReceived(notif);
+    finishNotificationRequest(true);
+}
 
-    uint32_t uid = qFromLittleEndian<uint32_t>(m_dataBuffer.constData() + pos);
-    pos += 4;
-
-    if (!m_pendingNotifications.contains(uid)) {
-        m_dataBuffer.clear();
-        return;
-    }
-
-    auto &notif = m_pendingNotifications[uid];
-
-    // Parse TLV attributes
-    while (pos < m_dataBuffer.size()) {
-        if (pos + 3 > m_dataBuffer.size()) return; // Need more data (fragmented)
-
-        uint8_t attrId = static_cast<uint8_t>(m_dataBuffer[pos++]);
-        uint16_t attrLen = qFromLittleEndian<uint16_t>(m_dataBuffer.constData() + pos);
-        pos += 2;
-
-        if (pos + attrLen > m_dataBuffer.size()) return; // Fragmented, wait for more
-
-        QString value = QString::fromUtf8(m_dataBuffer.mid(pos, attrLen));
-        pos += attrLen;
-
-        switch (attrId) {
-        case 0: notif.appIdentifier = value; break;
-        case 1: notif.title = value; break;
-        case 2: notif.subtitle = value; break;
-        case 3: notif.message = value; break;
-        case 5: notif.date = value; break;
-        case 6: notif.positiveActionLabel = value; break;
-        case 7: notif.negativeActionLabel = value; break;
-        }
-    }
-
+void AncsManager::requestNextNotification() {
+    if (m_requestActive || m_requestQueue.isEmpty()) return;
+    m_activeUid = m_requestQueue.dequeue();
+    m_requestActive = true;
     m_dataBuffer.clear();
+    requestNotificationAttributes(m_activeUid);
+}
+
+void AncsManager::finishNotificationRequest(bool success) {
+    if (!m_requestActive) return;
+    if (!success) qWarning() << "[ANCS] Could not read attributes for" << m_activeUid;
     m_fragmentTimer->stop();
-    Notification finished = notif;
-    m_pendingNotifications.remove(uid);
-    emit notificationReceived(finished);
+    m_dataBuffer.clear();
+    m_pendingNotifications.remove(m_activeUid);
+    m_requestActive = false;
+    QTimer::singleShot(0, this, &AncsManager::requestNextNotification);
 }
 
 void AncsManager::performPositiveAction(uint32_t uid) {

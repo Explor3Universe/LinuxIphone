@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore
@@ -8,7 +9,7 @@ PlasmoidItem {
     property alias backend: _backend
     DbusBackend { id: _backend }
 
-    Plasmoid.status: _backend.connected || _backend.nearby || _backend.mediaAvailable
+    Plasmoid.status: _backend.connected || _backend.bleConnected || _backend.usbConnected || _backend.nearby || _backend.mediaAvailable
         ? PlasmaCore.Types.ActiveStatus
         : PlasmaCore.Types.PassiveStatus
 
@@ -26,6 +27,8 @@ PlasmoidItem {
 
         if (_backend.batteryAvailable)
             parts.push("Заряд: " + (_backend.batteryApproximate ? "~" : "") + _backend.batteryLevel + "%");
+        if (_backend.usbConnected)
+            parts.push(_backend.usbStatus);
         if (!_backend.connected && _backend.lastSeenAt.length > 0)
             parts.push("Последний контакт: " + _backend.lastSeenAt);
         if (_backend.notificationCount > 0)

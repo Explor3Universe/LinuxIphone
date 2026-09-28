@@ -8,14 +8,15 @@
 #include <QJsonArray>
 #include <QProcess>
 #include <QStandardPaths>
-#include <QThread>
 #include <QDebug>
+#include <algorithm>
 
 namespace LinuxIPhone {
 
 LinuxIPhoneService::LinuxIPhoneService(QObject *parent)
     : QObject(parent)
     , m_iphoneManager(new IPhoneManager(this))
+    , m_usbManager(new UsbDeviceManager(this))
     , m_settings("LinuxIPhone", "LinuxIPhone")
 {
     loadSettings();
@@ -29,6 +30,8 @@ LinuxIPhoneService::LinuxIPhoneService(QObject *parent)
             this, &LinuxIPhoneService::onStateChanged);
     connect(m_iphoneManager, &IPhoneManager::errorOccurred,
             this, &LinuxIPhoneService::onManagerError);
+    connect(m_usbManager, &UsbDeviceManager::stateChanged,
+            this, &LinuxIPhoneService::propertiesChanged);
 
     connect(m_iphoneManager->ancsManager(), &AncsManager::notificationReceived,
             this, &LinuxIPhoneService::onNotification);
@@ -36,6 +39,14 @@ LinuxIPhoneService::LinuxIPhoneService(QObject *parent)
             this, &LinuxIPhoneService::onNotificationRemoved);
     connect(m_iphoneManager->ancsManager(), &AncsManager::statusChanged,
             this, &LinuxIPhoneService::onAncsStatusChanged);
+    connect(m_iphoneManager->ancsManager(), &AncsManager::sessionEnded,
+            this, &LinuxIPhoneService::onAncsSessionEnded);
+    QDBusConnection::sessionBus().connect(
+        QStringLiteral("org.freedesktop.Notifications"),
+        QStringLiteral("/org/freedesktop/Notifications"),
+        QStringLiteral("org.freedesktop.Notifications"),
+        QStringLiteral("ActionInvoked"), this,
+        SLOT(onDesktopActionInvoked(uint,QString)));
     connect(m_iphoneManager->ancsManager(), &AncsManager::ancsReady,
             this, [this]() {
         qInfo() << "[ANCS] Ready";
@@ -52,30 +63,33 @@ LinuxIPhoneService::~LinuxIPhoneService() {
     saveSettings();
 }
 
-void LinuxIPhoneService::initialize() {
+bool LinuxIPhoneService::initialize() {
     // Register D-Bus
     new LinuxIPhoneDBusAdaptor(this);
 
     auto bus = QDBusConnection::sessionBus();
     if (!bus.registerService("me.linuxiphone")) {
         qCritical() << "[Service] Failed to register D-Bus service";
-        return;
+        return false;
     }
     if (!bus.registerObject("/me/linuxiphone", this)) {
         qCritical() << "[Service] Failed to register D-Bus object";
-        return;
+        return false;
     }
 
     qInfo() << "[Service] D-Bus registered: me.linuxiphone";
+    m_usbManager->start();
 
     // Start monitoring BlueZ for paired iPhones
     QString savedAddr = m_settings.value("Device/address").toString();
     if (!savedAddr.isEmpty()) {
         qInfo() << "[Service] Saved device:" << savedAddr;
-        m_iphoneManager->connectToAddress(savedAddr);
+        if (!m_iphoneManager->connectToAddress(savedAddr))
+            m_iphoneManager->startMonitoring();
     } else {
         m_iphoneManager->startMonitoring();
     }
+    return true;
 }
 
 const DeviceState &LinuxIPhoneService::deviceState() const {
@@ -120,16 +134,16 @@ QString LinuxIPhoneService::lastNotificationNegativeLabel() const {
 }
 
 void LinuxIPhoneService::startScan() {
-    m_iphoneManager->startMonitoring();
+    m_iphoneManager->scanAllPairedDevices();
 }
 
 void LinuxIPhoneService::disconnect() {
-    m_iphoneManager->disconnectDevice();
-    m_iphoneManager->startMonitoring();
+    m_iphoneManager->disconnectBluetooth();
 }
 
 void LinuxIPhoneService::connectToAddress(const QString &address) {
-    m_iphoneManager->connectToAddress(address);
+    if (!m_iphoneManager->connectToAddress(address))
+        setError(QStringLiteral("Не удалось выбрать iPhone по Bluetooth-адресу"));
 }
 
 void LinuxIPhoneService::reconnectDevice() {
@@ -172,14 +186,10 @@ void LinuxIPhoneService::startScreenMirroring() {
     }
 
     const QString pgrep = QStandardPaths::findExecutable("pgrep");
-    const QString pkill = QStandardPaths::findExecutable("pkill");
     if (!pgrep.isEmpty() && QProcess::execute(pgrep, {"-x", "uxplay"}) == 0) {
-        qInfo() << "[Screen] Existing uxplay detected, restarting it";
-        if (pkill.isEmpty() || QProcess::execute(pkill, {"-x", "uxplay"}) > 1) {
-            setError("Не удалось перезапустить uxplay");
-            return;
-        }
-        QThread::msleep(700);
+        // Do not kill a receiver belonging to another application or user.
+        clearError();
+        return;
     }
 
     QStringList args;
@@ -190,12 +200,8 @@ void LinuxIPhoneService::startScreenMirroring() {
         args << "-avdec";
     }
 
-    const QString sessionType = qEnvironmentVariable("XDG_SESSION_TYPE");
-    if (sessionType == "wayland" || sessionType.isEmpty()) {
-        args << "-vs" << "waylandsink";
-    } else if (sessionType == "x11") {
-        args << "-vs" << "glimagesink";
-    }
+    // Let GStreamer select an available sink. Forcing waylandsink fails on
+    // installations without that plugin and on remote/X11 sessions.
 
     if (!QProcess::startDetached(uxplay, args)) {
         setError("Не удалось запустить показ экрана");
@@ -222,9 +228,17 @@ void LinuxIPhoneService::startTethering() {
     clearError();
 }
 
+QString LinuxIPhoneService::startBackup() {
+    const QString path = m_usbManager->startBackup();
+    if (path.isEmpty()) setError(QStringLiteral("Резервное копирование: требуется доверенный iPhone по USB и idevicebackup2"));
+    else clearError();
+    return path;
+}
+
 void LinuxIPhoneService::setNotificationsEnabled(bool enabled) {
     if (m_notificationsEnabled == enabled) return;
     m_notificationsEnabled = enabled;
+    if (!enabled) onAncsSessionEnded();
     saveSettings();
     emit propertiesChanged();
 }
@@ -240,16 +254,52 @@ void LinuxIPhoneService::setAutoReconnect(bool enabled) {
 void LinuxIPhoneService::setDesktopNotifications(bool enabled) {
     if (m_desktopNotifications == enabled) return;
     m_desktopNotifications = enabled;
+    if (!enabled) {
+        QDBusInterface iface(QStringLiteral("org.freedesktop.Notifications"),
+                             QStringLiteral("/org/freedesktop/Notifications"),
+                             QStringLiteral("org.freedesktop.Notifications"),
+                             QDBusConnection::sessionBus());
+        for (uint id : std::as_const(m_desktopNotifIds))
+            iface.asyncCall(QStringLiteral("CloseNotification"), id);
+        m_desktopNotifIds.clear();
+    }
     saveSettings();
     emit propertiesChanged();
 }
 
 void LinuxIPhoneService::performPositiveAction(uint32_t uid) {
-    m_iphoneManager->ancsManager()->performPositiveAction(uid);
+    if (!m_ancsAvailable) return;
+    const auto it = std::find_if(m_notifications.cbegin(), m_notifications.cend(),
+                                 [uid](const Notification &n) { return n.uid == uid; });
+    if (it != m_notifications.cend() && it->flags.positiveAction)
+        m_iphoneManager->ancsManager()->performPositiveAction(uid);
 }
 
 void LinuxIPhoneService::performNegativeAction(uint32_t uid) {
-    m_iphoneManager->ancsManager()->performNegativeAction(uid);
+    if (!m_ancsAvailable) return;
+    const auto it = std::find_if(m_notifications.cbegin(), m_notifications.cend(),
+                                 [uid](const Notification &n) { return n.uid == uid; });
+    if (it != m_notifications.cend() && it->flags.negativeAction)
+        m_iphoneManager->ancsManager()->performNegativeAction(uid);
+}
+
+void LinuxIPhoneService::onDesktopActionInvoked(uint notificationId, const QString &action) {
+    const uint32_t uid = m_desktopNotifIds.key(notificationId, 0);
+    if (!m_desktopNotifIds.contains(uid) || m_desktopNotifIds.value(uid) != notificationId) return;
+    if (action == QStringLiteral("positive")) performPositiveAction(uid);
+    else if (action == QStringLiteral("negative")) performNegativeAction(uid);
+}
+
+void LinuxIPhoneService::onAncsSessionEnded() {
+    m_notifications.clear();
+    QDBusInterface iface(QStringLiteral("org.freedesktop.Notifications"),
+                         QStringLiteral("/org/freedesktop/Notifications"),
+                         QStringLiteral("org.freedesktop.Notifications"),
+                         QDBusConnection::sessionBus());
+    for (uint id : std::as_const(m_desktopNotifIds))
+        iface.asyncCall(QStringLiteral("CloseNotification"), id);
+    m_desktopNotifIds.clear();
+    emit propertiesChanged();
 }
 
 void LinuxIPhoneService::onDeviceConnected() {
@@ -337,10 +387,9 @@ void LinuxIPhoneService::onNotification(const Notification &notification) {
         m_notifications.removeFirst();
     }
 
-    qInfo() << "[ANCS] Notification:" << notification.appIdentifier
-            << "-" << notification.title << ":" << notification.message;
-
-    if (m_desktopNotifications && notification.hasDetails() && !notification.flags.silent) {
+    // Notification contents are private: never log message bodies to the journal.
+    if (m_desktopNotifications && notification.hasDetails() && !notification.flags.silent
+        && !notification.flags.preExisting) {
         sendDesktopNotification(notification);
     }
 
@@ -364,7 +413,7 @@ void LinuxIPhoneService::onNotificationRemoved(uint32_t uid) {
             QStringLiteral("/org/freedesktop/Notifications"),
             QStringLiteral("org.freedesktop.Notifications"),
             QDBusConnection::sessionBus());
-        iface.call(QStringLiteral("CloseNotification"), m_desktopNotifIds.take(uid));
+        iface.asyncCall(QStringLiteral("CloseNotification"), m_desktopNotifIds.take(uid));
     }
 
     emit propertiesChanged();
@@ -426,6 +475,7 @@ void LinuxIPhoneService::sendDesktopNotification(const Notification &notif) {
         QStringLiteral("/org/freedesktop/Notifications"),
         QStringLiteral("org.freedesktop.Notifications"),
         QDBusConnection::sessionBus());
+    iface.setTimeout(2000);
 
     QDBusReply<uint> reply = iface.call(
         QStringLiteral("Notify"),
@@ -502,7 +552,23 @@ QString LinuxIPhoneService::getDeviceInfoJson() const {
     obj["mediaAlbum"] = s.mediaAlbum;
     obj["mediaPosition"] = static_cast<qint64>(s.mediaPosition);
     obj["mediaDuration"] = static_cast<qint64>(s.mediaDuration);
+    obj["iphoneActivity"] = s.iphoneActivity;
+    obj["iphoneWifiEnabled"] = s.iphoneWifiEnabled;
+    obj["iphoneAirpodsConnected"] = s.iphoneAirpodsConnected;
+    obj["iphoneClipboardActive"] = s.iphoneClipboardActive;
+    obj["tetherBattery"] = s.tetherBattery;
+    obj["tetherNetwork"] = s.tetherNetwork;
+    obj["tetherSignal"] = s.tetherSignal;
+    obj["findMyBeaconSeen"] = s.findMyBeaconSeen;
+    obj["findMyBattery"] = s.findMyBattery;
+    obj["airDropActive"] = s.airDropActive;
     obj["lastError"] = m_lastError;
+    obj["usbConnected"] = m_usbManager->connected();
+    obj["usbTrusted"] = m_usbManager->trusted();
+    obj["usbStatus"] = m_usbManager->status();
+    obj["backupInProgress"] = m_usbManager->backupInProgress();
+    obj["backupStatus"] = m_usbManager->backupStatus();
+    obj["backupPath"] = m_usbManager->backupPath();
     return QJsonDocument(obj).toJson(QJsonDocument::Compact);
 }
 

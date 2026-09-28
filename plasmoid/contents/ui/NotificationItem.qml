@@ -179,7 +179,7 @@ Rectangle {
         Rectangle {
             visible: root.actionable
             Layout.fillWidth: true
-            height: 1
+            Layout.preferredHeight: 1
             color: Qt.rgba(Kirigami.Theme.textColor.r,
                            Kirigami.Theme.textColor.g,
                            Kirigami.Theme.textColor.b, 0.08)

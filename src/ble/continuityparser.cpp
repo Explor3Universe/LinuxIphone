@@ -3,6 +3,14 @@
 namespace LinuxIPhone {
 namespace Continuity {
 
+namespace {
+bool validHeader(const QByteArray &data, uint8_t type, int minimumBytes) {
+    return data.size() >= minimumBytes
+        && static_cast<uint8_t>(data[0]) == type
+        && static_cast<uint8_t>(data[1]) <= data.size() - 2;
+}
+}
+
 QString NearbyInfoData::activityString() const
 {
     switch (activity) {
@@ -33,7 +41,7 @@ QString TetheringSourceData::networkString() const
 bool parseNearbyInfo(const QByteArray &data, NearbyInfoData &out)
 {
     // [type=0x10] [len] [statusFlags] [dataFlags] [authTag...]
-    if (data.size() < 4) return false;
+    if (!validHeader(data, NearbyInfo, 4)) return false;
 
     uint8_t status = static_cast<uint8_t>(data[2]);
     uint8_t flags  = static_cast<uint8_t>(data[3]);
@@ -52,7 +60,7 @@ bool parseNearbyInfo(const QByteArray &data, NearbyInfoData &out)
 bool parseTetheringSource(const QByteArray &data, TetheringSourceData &out)
 {
     // [type=0x0E] [len=0x06] [battery] [netType] [signal] [unk] [unk]
-    if (data.size() < 5) return false;
+    if (!validHeader(data, TetheringSource, 5)) return false;
 
     out.batteryLevel = static_cast<uint8_t>(data[2]);
     out.networkType  = static_cast<TetheringSourceData::NetworkType>(static_cast<uint8_t>(data[3]));
@@ -64,7 +72,7 @@ bool parseTetheringSource(const QByteArray &data, TetheringSourceData &out)
 bool parseHandoff(const QByteArray &data, HandoffData &out)
 {
     // [type=0x0C] [len=0x0E] [version] [clipStatus] [seqHi] [seqLo] ...
-    if (data.size() < 6) return false;
+    if (!validHeader(data, Handoff, 6)) return false;
 
     out.version = static_cast<uint8_t>(data[2]);
     out.clipboardActive = (static_cast<uint8_t>(data[3]) == 0x08);
@@ -77,7 +85,7 @@ bool parseHandoff(const QByteArray &data, HandoffData &out)
 bool parseAirDrop(const QByteArray &data, AirDropData &out)
 {
     // [type=0x05] [len=0x12] [zeros 8] [version] [hashes...]
-    if (data.size() < 20) return false;
+    if (!validHeader(data, AirDrop, 20)) return false;
 
     out.appleIdHash = data.mid(11, 2);
     out.phoneHash   = data.mid(13, 2);
@@ -90,7 +98,7 @@ bool parseAirDrop(const QByteArray &data, AirDropData &out)
 bool parseFindMy(const QByteArray &data, FindMyData &out)
 {
     // [type=0x12] [len=0x19] [status] [publicKey 22] [keyBits] [hint]
-    if (data.size() < 27) return false;
+    if (!validHeader(data, FindMy, 27)) return false;
 
     uint8_t status = static_cast<uint8_t>(data[2]);
     out.ownerConnected = (status & 0x04) != 0;

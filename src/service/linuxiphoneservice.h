@@ -7,6 +7,7 @@
 #include "models/devicestate.h"
 #include "models/notification.h"
 #include "ble/iphonemanager.h"
+#include "usb/usbdevicemanager.h"
 
 namespace LinuxIPhone {
 
@@ -16,7 +17,7 @@ public:
     explicit LinuxIPhoneService(QObject *parent = nullptr);
     ~LinuxIPhoneService();
 
-    void initialize();
+    bool initialize();
 
     // State access
     const DeviceState &deviceState() const;
@@ -38,6 +39,12 @@ public:
     QString ancsStatusText() const { return m_ancsStatusText; }
     QString ancsGuidance() const { return m_ancsGuidance; }
     QString lastError() const { return m_lastError; }
+    bool usbConnected() const { return m_usbManager->connected(); }
+    bool usbTrusted() const { return m_usbManager->trusted(); }
+    QString usbStatus() const { return m_usbManager->status(); }
+    bool backupInProgress() const { return m_usbManager->backupInProgress(); }
+    QString backupStatus() const { return m_usbManager->backupStatus(); }
+    QString backupPath() const { return m_usbManager->backupPath(); }
 
     // Actions
     void startScan();
@@ -50,6 +57,7 @@ public:
     void startScreenMirroring();
     void connectPhoneAudio();
     void startTethering();
+    QString startBackup();
     void setNotificationsEnabled(bool enabled);
     void setAutoReconnect(bool enabled);
     void setDesktopNotifications(bool enabled);
@@ -75,6 +83,8 @@ private slots:
     void onNotificationRemoved(uint32_t uid);
     void onManagerError(const QString &error);
     void onAncsStatusChanged();
+    void onAncsSessionEnded();
+    void onDesktopActionInvoked(uint notificationId, const QString &action);
 
 private:
     void sendDesktopNotification(const Notification &notif);
@@ -84,6 +94,7 @@ private:
     void saveSettings();
 
     IPhoneManager *m_iphoneManager;
+    UsbDeviceManager *m_usbManager;
     QSettings m_settings;
 
     QList<Notification> m_notifications;

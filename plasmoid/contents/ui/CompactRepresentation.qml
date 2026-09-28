@@ -6,7 +6,7 @@ Item {
     id: root
     required property var backend
 
-    readonly property color stateColor: backend.connected
+    readonly property color stateColor: backend.connected || backend.bleConnected || backend.usbTrusted
         ? Kirigami.Theme.positiveTextColor
         : backend.nearby
             ? Kirigami.Theme.neutralTextColor
@@ -107,7 +107,7 @@ Item {
             height: 8
             radius: 4
             visible: backend.available
-            color: backend.connected
+            color: backend.connected || backend.bleConnected || backend.usbTrusted
                 ? Kirigami.Theme.positiveTextColor
                 : backend.nearby
                     ? Kirigami.Theme.neutralTextColor

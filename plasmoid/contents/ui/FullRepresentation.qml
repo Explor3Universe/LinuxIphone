@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls as QQC2
@@ -40,6 +41,7 @@ ColumnLayout {
                                                Kirigami.Theme.negativeTextColor.b, 0.12)
 
     readonly property bool hasPresenceData: backend.connected
+        || backend.usbConnected
         || backend.nearby
         || backend.batteryAvailable
         || backend.lastSeenAt.length > 0
@@ -55,25 +57,29 @@ ColumnLayout {
     readonly property bool quietState: backend.available
         && !backend.connected
         && !backend.nearby
+        && !backend.usbConnected
         && !backend.mediaAvailable
         && !backend.batteryAvailable
         && backend.notificationCount === 0
         && backend.lastError.length === 0
 
     function statusAccent() {
-        if (backend.connected) return Kirigami.Theme.positiveTextColor;
+        if (backend.connected || backend.bleConnected) return Kirigami.Theme.positiveTextColor;
+        if (backend.usbTrusted) return Kirigami.Theme.positiveTextColor;
         if (backend.nearby) return Kirigami.Theme.neutralTextColor;
         return Kirigami.Theme.textColor;
     }
 
     function statusTone() {
-        if (backend.connected) return connectedTone;
+        if (backend.connected || backend.bleConnected) return connectedTone;
+        if (backend.usbTrusted) return connectedTone;
         if (backend.nearby) return nearbyTone;
         return offlineTone;
     }
 
     function statusLabel() {
-        if (backend.connected) return "Подключен";
+        if (backend.connected || backend.bleConnected) return "Подключен";
+        if (backend.usbConnected) return "По USB";
         if (backend.nearby) return "Рядом";
         return "Не в сети";
     }
@@ -81,6 +87,8 @@ ColumnLayout {
     function statusNarrative() {
         if (!backend.available)
             return "Демон не запущен";
+        if (backend.usbConnected && !backend.connected)
+            return backend.usbStatus;
         if (backend.connectionState.length > 0)
             return backend.connectionState;
         if (backend.connected)
@@ -95,6 +103,32 @@ ColumnLayout {
     Layout.preferredWidth: Kirigami.Units.gridUnit * 25
     Layout.preferredHeight: Kirigami.Units.gridUnit * 36
     spacing: 0
+
+    Item {
+        Layout.preferredWidth: 0
+        Layout.preferredHeight: 0
+
+    QQC2.Dialog {
+        id: backupConfirmation
+        parent: QQC2.Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(root.width - 24, 380)
+        modal: true
+        focus: true
+        title: "Резервная копия iPhone"
+        standardButtons: QQC2.Dialog.Ok | QQC2.Dialog.Cancel
+        onAccepted: root.backend.startBackup()
+
+        PC3.Label {
+            width: backupConfirmation.availableWidth
+            wrapMode: Text.WordWrap
+            text: "Копия будет создана в папке Документы/LinuxIPhone/Backups. "
+                + "Это может занять время и много места. Если шифрование резервных "
+                + "копий на iPhone не включено, копия может быть НЕ зашифрована. "
+                + "Данные не удаляются с телефона."
+        }
+    }
+    }
 
     Rectangle {
         Layout.fillWidth: true
@@ -204,8 +238,8 @@ ColumnLayout {
                     Layout.fillWidth: true
                 }
 
-                InfoChip {
-                    visible: !backend.connected && backend.lastSeenAt.length > 0
+                    InfoChip {
+                        visible: !backend.connected && backend.lastSeenAt.length > 0
                     label: "Последний контакт"
                     value: backend.lastSeenAt
                 }
@@ -256,6 +290,11 @@ ColumnLayout {
                         Layout.preferredWidth: 18
                         Layout.preferredHeight: 18
                         color: Kirigami.Theme.negativeTextColor
+                    }
+                    InfoChip {
+                        visible: backend.usbConnected
+                        label: "USB"
+                        value: backend.usbTrusted ? "Доверен" : "Ожидает доверия"
                     }
 
                     ColumnLayout {
@@ -351,6 +390,10 @@ ColumnLayout {
                                 label: "Уведомления"
                                 value: backend.ancsAvailable ? "Готовы" : "Недоступны"
                             }
+                            MetricTile {
+                                label: "USB"
+                                value: backend.usbStatus.length > 0 ? backend.usbStatus : "Не проверен"
+                            }
                         }
                     }
                 }
@@ -422,7 +465,7 @@ ColumnLayout {
 
                     ColumnLayout {
                         visible: backend.mediaAvailable
-                        width: parent.width
+                        Layout.fillWidth: true
                         spacing: root.spaceM
 
                         RowLayout {
@@ -485,7 +528,7 @@ ColumnLayout {
 
                             Rectangle {
                                 Layout.fillWidth: true
-                                height: 6
+                                Layout.preferredHeight: 6
                                 radius: 3
                                 color: Qt.rgba(Kirigami.Theme.textColor.r,
                                                Kirigami.Theme.textColor.g,
@@ -722,6 +765,20 @@ ColumnLayout {
                         }
 
                         ActionButton {
+                            icon: "network-connect"
+                            label: "Начать поиск"
+                            enabled: backend.available
+                            onClicked: backend.startScan()
+                        }
+
+                        ActionButton {
+                            icon: "network-disconnect"
+                            label: "Отключить"
+                            enabled: backend.connected || backend.bleConnected
+                            onClicked: backend.disconnect()
+                        }
+
+                        ActionButton {
                             icon: "video-display"
                             label: "Показ экрана"
                             enabled: true
@@ -741,6 +798,29 @@ ColumnLayout {
                             enabled: backend.paired
                             onClicked: backend.startTethering()
                         }
+
+                        ActionButton {
+                            icon: "document-save"
+                            label: backend.backupInProgress ? "Копирование…" : "Резервная копия"
+                            enabled: backend.usbTrusted && !backend.backupInProgress
+                            onClicked: backupConfirmation.open()
+                        }
+                    }
+
+                    PC3.Label {
+                        visible: backend.backupStatus.length > 0
+                        text: backend.backupStatus
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                    }
+                    PC3.Label {
+                        visible: backend.backupPath.length > 0
+                        text: backend.backupPath
+                        elide: Text.ElideMiddle
+                        Layout.fillWidth: true
+                        QQC2.ToolTip.text: backend.backupPath
+                        QQC2.ToolTip.visible: backupPathMouse.containsMouse
+                        MouseArea { id: backupPathMouse; anchors.fill: parent; hoverEnabled: true }
                     }
                 }
             }
@@ -829,6 +909,7 @@ ColumnLayout {
     }
 
     component InfoChip: Rectangle {
+        id: infoChip
         property string label: ""
         property string value: ""
 
@@ -848,14 +929,14 @@ ColumnLayout {
 
             PC3.Label {
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: parent.parent.label
+                text: infoChip.label
                 font.pixelSize: Kirigami.Theme.smallFont.pixelSize - 1
                 opacity: 0.48
             }
 
             PC3.Label {
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: parent.parent.value
+                text: infoChip.value
                 font.pixelSize: Kirigami.Theme.smallFont.pixelSize
                 font.weight: Font.DemiBold
                 elide: Text.ElideRight
@@ -865,6 +946,7 @@ ColumnLayout {
     }
 
     component MetricTile: Rectangle {
+        id: metricTile
         property string label: ""
         property string value: ""
 
@@ -884,7 +966,7 @@ ColumnLayout {
             spacing: 2
 
             PC3.Label {
-                text: parent.parent.label
+                text: metricTile.label
                 font.pixelSize: Kirigami.Theme.smallFont.pixelSize - 1
                 opacity: 0.46
                 elide: Text.ElideRight
@@ -892,7 +974,7 @@ ColumnLayout {
             }
 
             PC3.Label {
-                text: parent.parent.value
+                text: metricTile.value
                 font.pixelSize: Kirigami.Theme.smallFont.pixelSize + 1
                 font.weight: Font.DemiBold
                 wrapMode: Text.WordWrap
@@ -1011,6 +1093,7 @@ ColumnLayout {
     }
 
     component ActionButton: Rectangle {
+        id: actionButton
         property string icon: ""
         property string label: ""
         signal clicked()
@@ -1042,9 +1125,9 @@ ColumnLayout {
 
             Kirigami.Icon {
                 Layout.alignment: Qt.AlignHCenter
-                width: 20
-                height: 20
-                source: parent.parent.icon
+                Layout.preferredWidth: 20
+                Layout.preferredHeight: 20
+                source: actionButton.icon
                 color: enabled && actionMouse.containsMouse
                     ? Kirigami.Theme.highlightColor
                     : Kirigami.Theme.textColor
@@ -1053,7 +1136,7 @@ ColumnLayout {
 
             PC3.Label {
                 Layout.alignment: Qt.AlignHCenter
-                text: parent.parent.label
+                text: actionButton.label
                 font.pixelSize: Kirigami.Theme.smallFont.pixelSize
                 font.weight: Font.Medium
                 opacity: 0.74
