@@ -137,6 +137,14 @@ void LinuxIPhoneService::startScan() {
     m_iphoneManager->scanAllPairedDevices();
 }
 
+void LinuxIPhoneService::connectBle() {
+    if (!m_iphoneManager->connectBle()) {
+        setError(QStringLiteral("Не удалось запустить BLE-подключение"));
+        return;
+    }
+    clearError();
+}
+
 void LinuxIPhoneService::disconnect() {
     m_iphoneManager->disconnectBluetooth();
 }

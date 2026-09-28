@@ -135,7 +135,7 @@ IPhoneManager::IPhoneManager(QObject *parent)
     // Uses exponential backoff: 15s, 30s, 60s, then stops
     m_bleReconnectTimer.setSingleShot(true);
     connect(&m_bleReconnectTimer, &QTimer::timeout, this, [this]() {
-        if (m_state.paired && !m_devicePath.isEmpty() && !m_state.bleConnected
+        if (m_bleRequested && m_state.paired && !m_devicePath.isEmpty() && !m_state.bleConnected
             && m_bleReconnectAttempts < MAX_BLE_RECONNECT_ATTEMPTS) {
             m_bleReconnectAttempts++;
             qInfo() << "[iPhone] Retrying BLE GATT (" << m_bleReconnectAttempts
@@ -297,7 +297,29 @@ void IPhoneManager::startMonitoring() {
 void IPhoneManager::scanAllPairedDevices() {
     m_targetAddress.clear();
     m_lastDiscoveryAttempt.invalidate();
+    if (!m_state.bleConnected) {
+        m_bleReconnectAttempts = 0;
+        m_bleReconnectTimer.stop();
+        if (m_bleController && m_bleController->state() == QLowEnergyController::UnconnectedState) {
+            m_ancsManager->setController(nullptr);
+            m_bleController->deleteLater();
+            m_bleController = nullptr;
+        }
+    }
     startMonitoring();
+}
+
+bool IPhoneManager::connectBle() {
+    if (m_devicePath.isEmpty()) scanPairedDevices();
+    if (m_devicePath.isEmpty() || !m_state.paired) {
+        setError(QStringLiteral("Для BLE сначала сопрягите iPhone по Bluetooth"));
+        return false;
+    }
+    m_bleRequested = true;
+    m_bleReconnectTimer.stop();
+    m_bleReconnectAttempts = 0;
+    if (!m_state.bleConnected) tryBleConnection();
+    return true;
 }
 
 bool IPhoneManager::connectToAddress(const QString &address) {
@@ -315,6 +337,7 @@ bool IPhoneManager::connectToAddress(const QString &address) {
 }
 
 void IPhoneManager::disconnectDevice() {
+    m_bleRequested = false;
     m_pollTimer.stop();
     m_continuityStaleTimer.stop();
     stopDiscoveryBurst();
@@ -352,14 +375,22 @@ bool IPhoneManager::reconnectNow() {
     }
 
     disconnectDevice();
-    return connectToAddress(address);
+    if (!connectToAddress(address)) return false;
+    // A full classic connection may activate A2DP and move audio away from
+    // AirPods. Only do this for an explicit user request, never from polling.
+    requestBluezConnect();
+    return true;
 }
 
 bool IPhoneManager::playPauseMedia() {
-    if (m_state.mediaStatus == "playing") {
-        return sendPlayerCommand("Pause");
-    }
-    return sendPlayerCommand("Play");
+    const bool wasPlaying = m_state.mediaStatus == QStringLiteral("playing");
+    if (!sendPlayerCommand(wasPlaying ? QStringLiteral("Pause") : QStringLiteral("Play")))
+        return false;
+    // BlueZ can report an old Status from GetAll immediately after a command.
+    // Keep the user's intended state until the next AVRCP change arrives.
+    m_state.mediaStatus = wasPlaying ? QStringLiteral("paused") : QStringLiteral("playing");
+    emit stateChanged();
+    return true;
 }
 
 bool IPhoneManager::nextTrack() {
@@ -434,7 +465,10 @@ void IPhoneManager::scanPairedDevices() {
     if (selectedPath.isEmpty()) {
         const bool wasConnected = m_wasConnected;
         const bool hadDevice = !m_devicePath.isEmpty() || !m_state.deviceName.isEmpty();
-        if (hadDevice) stopBleSession(QStringLiteral("Bluetooth-пара недоступна"));
+        if (hadDevice) {
+            m_bleRequested = false;
+            stopBleSession(QStringLiteral("Bluetooth-пара недоступна"));
+        }
         setWatchedPlayerPath(QString());
         setWatchedDevicePath(QString());
         m_devicePath.clear();
@@ -454,6 +488,7 @@ void IPhoneManager::scanPairedDevices() {
     if (selectedPath != m_devicePath) {
         if (!m_devicePath.isEmpty()) {
             const bool wasConnected = m_wasConnected;
+            m_bleRequested = false;
             stopBleSession(QStringLiteral("Выбрано другое устройство"));
             m_wasConnected = false;
             m_state.reset();
@@ -482,18 +517,19 @@ void IPhoneManager::scanPairedDevices() {
         touchSeen();
         qInfo() << "[iPhone] Device connected:" << m_state.deviceName;
         emit deviceConnected();
-        tryBleConnection();
+        if (m_bleRequested) tryBleConnection();
     } else if (!m_state.connected) {
         if (m_wasConnected) {
             m_wasConnected = false;
             emit deviceDisconnected();
         }
-        requestBluezConnect();
         startDiscoveryBurst();
     }
     // ANCS is a separate BLE service; a classic A2DP/HFP connection is not
     // required for notifications on a paired iPhone.
-    if (m_state.paired && !m_state.bleConnected && !m_bleController
+    if (m_bleRequested && m_state.paired && !m_state.bleConnected && !m_bleController
+        && (m_state.connected || !m_lastConnectAttempt.isValid()
+            || m_lastConnectAttempt.elapsed() >= 5000)
         && !m_bleReconnectTimer.isActive() && m_bleReconnectAttempts == 0)
         tryBleConnection();
 }
@@ -785,7 +821,7 @@ bool IPhoneManager::connectProfile(const QString &uuid, const QString &label) {
 }
 
 bool IPhoneManager::sendPlayerCommand(const QString &method) {
-    readMediaPlayer(playerPath());
+    if (m_playerPath.isEmpty()) readMediaPlayer(playerPath());
     if (m_playerPath.isEmpty()) {
         setError("Источник звука iPhone не найден");
         return false;
@@ -794,7 +830,7 @@ bool IPhoneManager::sendPlayerCommand(const QString &method) {
 }
 
 void IPhoneManager::requestBluezConnect() {
-    if (!m_autoReconnect || m_devicePath.isEmpty() || m_state.connected) {
+    if (m_devicePath.isEmpty() || m_state.connected) {
         return;
     }
 
@@ -869,7 +905,7 @@ void IPhoneManager::onBluezPropertiesChanged(const QString &interface,
                 readMediaPlayer(playerPath());
                 qInfo() << "[iPhone] Connected:" << m_state.deviceName;
                 emit deviceConnected();
-                tryBleConnection();
+                if (m_bleRequested) tryBleConnection();
             } else if (!conn && m_wasConnected) {
                 m_wasConnected = false;
                 if (!m_state.bleConnected) m_state.batteryAvailable = false;
@@ -877,7 +913,6 @@ void IPhoneManager::onBluezPropertiesChanged(const QString &interface,
                 refreshPresenceState();
                 qInfo() << "[iPhone] Disconnected";
                 emit deviceDisconnected();
-                requestBluezConnect();
                 startDiscoveryBurst();
             }
             updateConnectionState();
@@ -970,12 +1005,13 @@ void IPhoneManager::pollDeviceState() {
         m_state.batteryAvailable = m_state.bleConnected && m_state.batteryAvailable;
         clearMediaState();
     }
-    requestBluezConnect();
-
     // Start ANCS even without classic audio/media connection. While a retry
     // is scheduled, don't replace an in-flight or connected controller.
-    if (m_state.paired && !m_state.bleConnected && !m_bleReconnectTimer.isActive()
+    if (m_bleRequested && m_autoReconnect && m_state.paired && !m_state.bleConnected
+        && !m_bleReconnectTimer.isActive()
         && m_bleReconnectAttempts == 0
+        && (m_state.connected || !m_lastConnectAttempt.isValid()
+            || m_lastConnectAttempt.elapsed() >= 5000)
         && (!m_bleController || m_bleController->state() == QLowEnergyController::UnconnectedState)) {
         tryBleConnection();
     }
@@ -1063,6 +1099,8 @@ void IPhoneManager::tryBleConnection() {
         if (!message.isEmpty()) {
             setError(message);
         }
+        if (m_bleController && m_bleController->state() == QLowEnergyController::UnconnectedState)
+            scheduleBleRetry();
     });
 
     connect(m_bleController, &QLowEnergyController::discoveryFinished, this, [this]() {
@@ -1081,7 +1119,8 @@ void IPhoneManager::tryBleConnection() {
 }
 
 void IPhoneManager::scheduleBleRetry() {
-    if (!m_state.paired || m_devicePath.isEmpty() || m_bleReconnectTimer.isActive()
+    if (!m_bleRequested || !m_autoReconnect || !m_state.paired || m_devicePath.isEmpty()
+        || m_bleReconnectTimer.isActive()
         || m_bleReconnectAttempts >= MAX_BLE_RECONNECT_ATTEMPTS) return;
     const int delay = 15000 * (1 << m_bleReconnectAttempts); // 15s, 30s, 60s
     m_bleReconnectTimer.start(delay);

@@ -27,6 +27,7 @@ public:
 
     void startMonitoring();
     void scanAllPairedDevices();
+    bool connectBle();
     bool connectToAddress(const QString &address);
     void disconnectDevice();
     void disconnectBluetooth();
@@ -117,6 +118,7 @@ private:
     QTimer m_discoveryStopTimer;
     bool m_wasConnected = false;
     bool m_autoReconnect = true;
+    bool m_bleRequested = false;
     bool m_hasExactBatteryLevel = false;
     QElapsedTimer m_lastConnectAttempt;
     QElapsedTimer m_lastDiscoveryAttempt;

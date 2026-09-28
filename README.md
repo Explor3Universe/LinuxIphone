@@ -48,6 +48,16 @@ iPhone**. This is not remote control or Apple's iPhone Mirroring. The Internet
 sharing action requires Personal Hotspot enabled on the iPhone and a working
 Linux networking stack.
 
+Classic Bluetooth **and BLE are not connected automatically**: on some
+iPhones even opening the BLE session activates the computer's A2DP sink and
+switches audio away from AirPods. Use the widget's explicit BLE action only
+when you accept that possibility. Auto-reconnect controls BLE retries *after*
+this opt-in, for the current daemon session. Connecting audio, explicitly
+reconnecting classic Bluetooth, or AVRCP Play may also change the audio route;
+the widget warns first. Restore AirPods from the iPhone's output picker if
+needed. ANCS may remain unavailable if iOS does not expose it for this pair;
+the daemon never removes/recreates the pair on its own.
+
 ## Diagnostics and limitations
 
 ```sh

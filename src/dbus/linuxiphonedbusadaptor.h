@@ -181,6 +181,7 @@ public:
 
 public slots:
     Q_NOREPLY void StartScan() { m_service->startScan(); }
+    Q_NOREPLY void ConnectBle() { m_service->connectBle(); }
     Q_NOREPLY void Disconnect() { m_service->disconnect(); }
     Q_NOREPLY void ConnectToAddress(const QString &address) { m_service->connectToAddress(address); }
     Q_NOREPLY void ReconnectDevice() { m_service->reconnectDevice(); }

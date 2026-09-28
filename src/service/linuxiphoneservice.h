@@ -48,6 +48,7 @@ public:
 
     // Actions
     void startScan();
+    void connectBle();
     void disconnect();
     void connectToAddress(const QString &address);
     void reconnectDevice();

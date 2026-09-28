@@ -35,19 +35,6 @@ AncsManager::AncsManager(QObject *parent)
         setStatus(QStringLiteral("subscription_failed"),
                   QStringLiteral("iPhone не подтвердил подписку ANCS"),
                   QStringLiteral("Проверьте разрешение уведомлений у Bluetooth-пары"), true);
-        scheduleRediscovery();
-    });
-
-    m_retryTimer = new QTimer(this);
-    m_retryTimer->setSingleShot(true);
-    connect(m_retryTimer, &QTimer::timeout, this, [this]() {
-        if (!m_controller
-            || m_controller->state() != QLowEnergyController::ControllerState::ConnectedState) {
-            return;
-        }
-        qInfo() << "[ANCS] Retrying service discovery (" << m_retryAttempt
-                << "/" << MAX_DISCOVERY_RETRIES << ")";
-        discoverAncs();
     });
 }
 
@@ -59,9 +46,7 @@ void AncsManager::setController(QLowEnergyController *controller) {
     }
 
     // Clean up stale state from previous connection
-    m_retryTimer->stop();
     m_setupTimer->stop();
-    m_retryAttempt = 0;
     m_dataBuffer.clear();
     m_pendingNotifications.clear();
     m_requestQueue.clear();
@@ -122,7 +107,6 @@ void AncsManager::discoverAncs() {
 
 void AncsManager::markBleUnavailable(const QString &detail) {
     if (m_statusCode == QStringLiteral("ready")) emit sessionEnded();
-    m_retryTimer->stop();
     m_setupTimer->stop();
     m_fragmentTimer->stop();
     m_requestQueue.clear();
@@ -144,7 +128,6 @@ void AncsManager::onServiceDiscovered(const QBluetoothUuid &uuid) {
     if (m_ancsService) return;
 
     m_sawAncsService = true;
-    m_retryTimer->stop();
     qInfo() << "[ANCS] Service found";
     m_ancsService = m_controller->createServiceObject(uuid, this);
     if (!m_ancsService) {
@@ -180,8 +163,6 @@ void AncsManager::onServiceDiscovered(const QBluetoothUuid &uuid) {
         }
         if (m_dataSourceSubscribed && m_notificationSourceSubscribed) {
             m_setupTimer->stop();
-            m_retryTimer->stop();
-            m_retryAttempt = 0;
             setStatus(QStringLiteral("ready"), QStringLiteral("Уведомления iPhone доступны"));
             emit ancsReady();
         }
@@ -203,10 +184,10 @@ void AncsManager::onDiscoveryFinished() {
         if (m_sawAnyService) {
             setStatus(
                 QStringLiteral("auth_required_suspected"),
-                QStringLiteral("iPhone не открыл доступ к уведомлениям по Bluetooth"),
-                QStringLiteral("На iPhone откройте: Настройки → Bluetooth → этот компьютер → "
-                               "включите «Показывать уведомления». Если пункта нет или не "
-                               "помогло, удалите пару и сопрягите iPhone заново."),
+                QStringLiteral("Сервис уведомлений ANCS не обнаружен"),
+                QStringLiteral("Проверьте разрешение уведомлений для этого компьютера: "
+                               "Настройки → Bluetooth → этот компьютер. Если переключателя нет, "
+                               "iPhone может не предоставлять ANCS для этой пары."),
                 true);
         } else {
             setStatus(
@@ -216,7 +197,9 @@ void AncsManager::onDiscoveryFinished() {
                                "уведомления не появляются, перепривяжите iPhone к компьютеру."),
                 true);
         }
-        scheduleRediscovery();
+        // Qt caches the discovered GATT services. Calling discoverServices()
+        // again on this controller does nothing; reconnect BLE after the user
+        // changes the phone's notification permission.
     }
 }
 
@@ -236,7 +219,6 @@ void AncsManager::onServiceStateChanged(QLowEnergyService::ServiceState state) {
             QStringLiteral("Снимите и заново создайте пару Bluetooth на iPhone, затем "
                            "разрешите показ уведомлений для этого компьютера."),
             true);
-        scheduleRediscovery();
         return;
     }
 
@@ -405,19 +387,6 @@ void AncsManager::setStatus(const QString &code, const QString &text,
     if (emitError) {
         emit ancsError(guidance.isEmpty() ? text : guidance);
     }
-}
-
-void AncsManager::scheduleRediscovery() {
-    if (!m_controller
-        || m_controller->state() != QLowEnergyController::ControllerState::ConnectedState
-        || m_retryAttempt >= MAX_DISCOVERY_RETRIES) {
-        return;
-    }
-
-    ++m_retryAttempt;
-    const int delayMs = 3000 * m_retryAttempt;
-    qInfo() << "[ANCS] Scheduling rediscovery in" << delayMs << "ms";
-    m_retryTimer->start(delayMs);
 }
 
 } // namespace LinuxIPhone

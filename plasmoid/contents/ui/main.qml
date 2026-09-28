@@ -18,31 +18,29 @@ PlasmoidItem {
     toolTipMainText: _backend.deviceName.length > 0 ? _backend.deviceName : "LinuxIPhone"
     toolTipSubText: {
         if (!_backend.available)
-            return "Демон не запущен";
+            return "Сервис не запущен";
 
         let parts = [];
-        parts.push(_backend.connectionState.length > 0
-            ? _backend.connectionState
-            : (_backend.connected ? "Подключен" : "Не подключен"));
-
+        if (_backend.connected || _backend.bleConnected)
+            parts.push("Подключён");
+        else if (_backend.usbConnected)
+            parts.push("Подключён по USB");
+        else if (_backend.nearby)
+            parts.push("Поблизости");
+        else
+            parts.push("Не подключён");
         if (_backend.batteryAvailable)
-            parts.push("Заряд: " + (_backend.batteryApproximate ? "~" : "") + _backend.batteryLevel + "%");
-        if (_backend.usbConnected)
-            parts.push(_backend.usbStatus);
-        if (!_backend.connected && _backend.lastSeenAt.length > 0)
-            parts.push("Последний контакт: " + _backend.lastSeenAt);
-        if (_backend.notificationCount > 0)
-            parts.push("Уведомлений: " + _backend.notificationCount);
-        if (_backend.notificationsEnabled && !_backend.ancsAvailable && _backend.ancsStatusText.length > 0)
-            parts.push("ANCS: " + _backend.ancsStatusText);
-        if (_backend.mediaAvailable && _backend.mediaTitle.length > 0)
-            parts.push("Сейчас играет: " + _backend.mediaTitle);
-
-        return parts.length > 0 ? parts.join(" · ") : "Статус недоступен";
+            parts.push((_backend.batteryApproximate ? "≈" : "") + _backend.batteryLevel + "%");
+        if (_backend.backupInProgress)
+            parts.push("Создаётся резервная копия");
+        return parts.join(" · ");
     }
 
     badgeText: ""
 
-    compactRepresentation: CompactRepresentation { backend: root.backend }
+    compactRepresentation: CompactRepresentation {
+        backend: root.backend
+        onActivated: root.expanded = !root.expanded
+    }
     fullRepresentation: FullRepresentation { backend: root.backend }
 }

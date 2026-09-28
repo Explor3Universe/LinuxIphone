@@ -59,7 +59,6 @@ private:
     void resetDiscoveryState();
     void setStatus(const QString &code, const QString &text,
                    const QString &guidance = {}, bool emitError = false);
-    void scheduleRediscovery();
 
     QLowEnergyController *m_controller = nullptr;
     QLowEnergyService *m_ancsService = nullptr;
@@ -76,16 +75,13 @@ private:
     bool m_notificationSourceSubscribed = false;
     QByteArray m_dataBuffer;
     QTimer *m_fragmentTimer = nullptr;
-    QTimer *m_retryTimer = nullptr;
     QTimer *m_setupTimer = nullptr;
     bool m_sawAncsService = false;
     bool m_sawAnyService = false;
-    int m_retryAttempt = 0;
     QString m_statusCode = QStringLiteral("idle");
     QString m_statusText;
     QString m_guidance;
 
-    static constexpr int MAX_DISCOVERY_RETRIES = 3;
     static constexpr int MAX_PENDING_NOTIFICATIONS = 100;
     static constexpr int MAX_RESPONSE_BYTES = 16384;
 };

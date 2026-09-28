@@ -85,11 +85,15 @@ QtObject {
     property string backupPath: ""
 
     property int _seq: 0
+    property string _pendingPoll: ""
+    property double _pendingStartedAt: 0
 
     property var _pollDs: P5.DataSource {
         engine: "executable"
         onNewData: (cmd, data) => {
             disconnectSource(cmd)
+            if (cmd !== root._pendingPoll) return
+            root._pendingPoll = ""
             root._parse(data.stdout)
         }
     }
@@ -111,11 +115,15 @@ QtObject {
     }
 
     function _poll() {
+        if (_pendingPoll.length > 0 && Date.now() - _pendingStartedAt < 6000)
+            return
         _seq++
         const cmd = "gdbus call --session -d me.linuxiphone "
             + "-o /me/linuxiphone "
             + "-m org.freedesktop.DBus.Properties.GetAll "
             + "me.linuxiphone.Manager #" + _seq
+        _pendingPoll = cmd
+        _pendingStartedAt = Date.now()
         _pollDs.connectSource(cmd)
     }
 
@@ -130,6 +138,7 @@ QtObject {
 
     function reconnectDevice()               { _call("ReconnectDevice") }
     function startScan()                     { _call("StartScan") }
+    function connectBle()                   { _call("ConnectBle") }
     function disconnect()                    { _call("Disconnect") }
     function connectToAddress(addr) {
         if (/^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/.test(addr))
